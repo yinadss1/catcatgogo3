@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>招财猫：音效增强版</title>
+    <style>
+        /* --- 核心兼容性修复 --- */
+        html, body {
+            margin: 0; padding: 0;
+            width: 100%; height: 100%;
+            overflow: hidden;
+            background-color: #E0F7FA;
+            font-family: sans-serif;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+            position: fixed;
+        }
+
+        canvas { display: block; width: 100%; height: 100%; }
+
+        /* UI 层 */
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            z-index: 10;
+            display: flex; flex-direction: column; align-items: center;
+        }
+
+        .stat-bar { display: flex; gap: 10px; margin-top: 15px; }
+        .pill {
+            background: rgba(255,255,255,0.9);
+            padding: 8px 15px; border-radius: 20px;
+            font-weight: bold; color: #333;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+            font-size: 16px; border: 1px solid #ddd;
+        }
+
+        /* 警告条 */
+        #warning-banner {
+            position: absolute; top: 20%; width: 100%;
+            background: rgba(255, 69, 0, 0.9);
+            color: #fff; font-size: 20px; font-weight: bold;
+            text-align: center; padding: 10px 0;
+            display: none; z-index: 20;
+            animation: popIn 0.3s ease-out;
+        }
+
+        /* 游戏面板 */
+        #panel {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            background: #fff;
+            padding: 30px 20px; border-radius: 20px;
+            text-align: center; width: 80%; max-width: 320px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+            border: 3px solid #00BCD4; z-index: 100;
+        }
+        
+        button {
+            background: #00BCD4;
+            color: white; border: none;
+            padding: 15px 40px; border-radius: 50px;
+            font-size: 18px; font-weight: bold;
+            margin-top: 20px; cursor: pointer;
+            box-shadow: 0 4px 0 #0097A7;
+            transition: transform 0.1s;
+        }
+        button:active { transform: translateY(4px); box-shadow: 0 0 0; }
+
+        @keyframes popIn { from {transform: scale(0);} to {transform: scale(1);} }
+
+        #debug-log {
+            position: absolute; bottom: 0; left: 0; width: 100%;
+            font-size: 10px; color: red; background: rgba(0,0,0,0.1);
+            text-align: center; pointer-events: none; z-index: 999;
+            white-space: pre-wrap;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="warning-banner">BOSS 来了！快跑！</div>
+
+    <div id="ui-layer">
+        <div class="stat-bar">
+            <div class="pill">⭐ Lv.<span id="lv">1</span></div>
+            <div class="pill" style="color:#E91E63">❤ <span id="hp">3</span></div>
+        </div>
+        <div class="pill" style="margin-top:10px;">💰 <span id="sc">0</span> / <span id="tg">12</span></div>
+    </div>
+
+    <div id="panel">
+        <h1 id="p-title" style="margin:0 0 10px; color:#0097A7;">招财猫大冒险</h1>
+        <p id="p-desc" style="color:#666; font-size:15px; line-height:1.5;">
+            左右按住屏幕移动<br>
+            接金币，躲粑粑 💩<br>
+            <span style="font-size:12px; color:#aaa;">(全新音效升级版)</span>
+        </p>
+        <button id="p-btn" onclick="handleBtnClick()">开始游戏 🎵</button>
+    </div>
+
+    <canvas id="canvas"></canvas>
+    <div id="debug-log"></div>
+
+<script>
+    // --- 0. 错误捕获 ---
+    window.onerror = function(msg) {
+        document.getElementById('debug-log').innerText = "错误: " + msg;
+    };
+
+    // --- 1. 专业音效系统 ---
+    const Sound = {
+        ctx: null,
+        bgmTimer: null,
+        noteIdx: 0,
+        
+        init: function() {
+            if (!this.ctx) {
+                try {
+                    const AudioContext = window.AudioContext || window.webkitAudioContext;
+                    if (AudioContext) this.ctx = new AudioContext();
+                } catch(e) { console.log("Audio Error"); }
+            }
+            if (this.ctx && this.ctx.state === 'suspended') {
+                this.ctx.resume();
+            }
+        },
+
+        // 通用发声函数
+        playOsc: function(freq, type, startTime, duration, vol) {
+            if (!this.ctx) return;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, startTime);
+            gain.gain.setValueAtTime(vol, startTime);
+            // 声音淡出
+            gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(startTime);
+            osc.stop(startTime + duration);
+            return { osc, gain }; // 返回以便后续操作
+        },
+
+        // 💰 优化后的金币声：清脆的双音叠加
+        coin: function() {
+            if (!this.ctx) return;
+            const t = this.ctx.currentTime;
+            
+            // 主音：高频正弦波
+            const s1 = this.playOsc(1200, 'sine', t, 0.15, 0.1);
+            if(s1) s1.osc.frequency.linearRampToValueAtTime(1800, t + 0.1); // 微微上扬
+
+            // 泛音：更高频，制造“叮”的金属感
+            this.playOsc(2400, 'sine', t, 0.1, 0.05);
+        },
+
+        // 🔨 优化后的挨打声：卡通式降调 "Bonk!"
+        hit: function() {
+            if (!this.ctx) return;
+            const t = this.ctx.currentTime;
+            
+            // 锯齿波，低频快速下降
+            const s = this.playOsc(200, 'sawtooth', t, 0.25, 0.15);
+            if(s) {
+                // 频率从 200Hz 快速掉到 50Hz
+                s.osc.frequency.setValueAtTime(200, t);
+                s.osc.frequency.exponentialRampToValueAtTime(50, t + 0.2);
+            }
+        },
+
+        // ❤️ 回血声：柔和的上行琶音
+        heal: function() {
+            if (!this.ctx) return;
+            const t = this.ctx.currentTime;
+            this.playOsc(440, 'sine', t, 0.1, 0.1);
+            this.playOsc(554, 'sine', t+0.05, 0.1, 0.1);
+            this.playOsc(659, 'sine', t+0.1, 0.2, 0.1);
+        },
+
+        // 👺 BOSS声：低沉警报
+        boss: function() {
+            if (!this.ctx) return;
+            const t = this.ctx.currentTime;
+            const s = this.playOsc(100, 'square', t, 1.0, 0.15);
+            if(s) {
+                // 颤音效果
+                s.gain.gain.setValueAtTime(0.15, t);
+                s.gain.gain.linearRampToValueAtTime(0, t+1.0);
+            }
+        },
+
+        // BGM (保持不变)
+        startBGM: function() {
+            this.stopBGM();
+            if (!this.ctx) return;
+            const melody = [261, 329, 392, 329, 349, 440, 523, 440, 392, 493, 587, 493, 523, 392, 329, 261];
+            this.noteIdx = 0;
+            this.bgmTimer = setInterval(() => {
+                if(this.ctx.state === 'suspended') this.ctx.resume();
+                const note = melody[this.noteIdx % melody.length];
+                this.playOsc(note, 'triangle', this.ctx.currentTime, 0.2, 0.025); 
+                this.noteIdx++;
+            }, 250);
+        },
+
+        stopBGM: function() {
+            if (this.bgmTimer) { clearInterval(this.bgmTimer); this.bgmTimer = null; }
+        }
+    };
+
+    // --- 2. 游戏核心 ---
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d'); 
+    let w, h, dpr;
+    let gameState = 'MENU';
+    let frame = 0;
+    
+    // 数据
+    let level = 1;
+    let score = 0;
+    let target = 12;
+    let lives = 3;
+    
+    // 实体
+    const player = { x:0, y:0, w:64, h:64, vx:0 };
+    const boss = { active: false, x: 0, y: 60, w: 80, dir: 1 };
+    let items = [];
+    let particles = [];
+    
+    const BAD_ITEMS = ['🔨', '🍉', '💣', '💩', '🪠'];
+    let input = { left: false, right: false };
+
+    // --- 3. 适配 ---
+    function resize() {
+        dpr = window.devicePixelRatio || 1;
+        w = window.innerWidth; h = window.innerHeight;
+        canvas.width = w * dpr; canvas.height = h * dpr;
+        ctx.scale(dpr, dpr);
+        player.y = h - 120;
+        if(gameState === 'MENU') player.x = w/2 - 32;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // 输入监听
+    const handleTouch = (e) => {
+        e.preventDefault();
+        const touchX = e.touches[0].clientX;
+        input.left = touchX < w/2; input.right = touchX >= w/2;
+    };
+    canvas.addEventListener('touchstart', handleTouch, {passive: false});
+    canvas.addEventListener('touchmove', handleTouch, {passive: false});
+    canvas.addEventListener('touchend', (e) => {
+        e.preventDefault(); input.left = false; input.right = false;
+    }, {passive: false});
+    
+    window.addEventListener('keydown', e => {
+        if(e.key==='ArrowLeft') input.left = true;
+        if(e.key==='ArrowRight') input.right = true;
+    });
+    window.addEventListener('keyup', e => {
+        if(e.key==='ArrowLeft') input.left = false;
+        if(e.key==='ArrowRight') input.right = false;
+    });
+
+    // --- 4. 循环 ---
+    function loop() {
+        if (gameState !== 'PLAYING') return;
+        requestAnimationFrame(loop);
+        frame++;
+
+        // 移动
+        let dir = 0;
+        if (input.left) dir = -1;
+        if (input.right) dir = 1;
+        player.vx += dir * 2.0; player.vx *= 0.85;
+        player.x += player.vx;
+        if(player.x < 0) player.x = 0;
+        if(player.x > w - player.w) player.x = w - player.w;
+
+        // BOSS
+        if (!boss.active && score >= target * 0.4) {
+            boss.active = true; boss.x = w/2 - 40;
+            Sound.boss();
+            const b = document.getElementById('warning-banner');
+            b.style.display = 'block'; setTimeout(()=>b.style.display='none', 2000);
+        }
+        if (boss.active) {
+            boss.x += boss.dir * (2 + level * 0.3);
+            if (boss.x < 10 || boss.x > w - boss.w - 10) boss.dir *= -1;
+            if (frame % Math.max(20, 40 - level*2) === 0) spawnItem(boss.x + boss.w/2, true);
+        }
+
+        // 生成
+        let rate = boss.active ? 60 : Math.max(30, 70 - level*5);
+        if (frame % rate === 0) spawnItem(Math.random()*(w-40), false);
+
+        // 绘图
+        ctx.fillStyle = boss.active ? '#FFF3E0' : '#E0F7FA';
+        ctx.fillRect(0,0,w,h);
+        drawCat(player.x, player.y, player.vx);
+
+        if (boss.active) {
+            ctx.font = "80px Arial"; ctx.textAlign = "left"; ctx.textBaseline = "top";
+            let shake = Math.random()*4-2; ctx.fillText("👹", boss.x + shake, boss.y);
+        }
+
+        updateItems();
+        updateParticles();
+        
+        document.getElementById('sc').innerText = score;
+        document.getElementById('tg').innerText = target;
+        document.getElementById('hp').innerText = lives;
+        document.getElementById('lv').innerText = level;
+
+        if (score >= target) levelComplete();
+        if (lives <= 0) gameOver();
+    }
+
+    // --- 5. 逻辑 ---
+    function spawnItem(x, fromBoss) {
+        let type, emoji, vx, spd;
+        let r = Math.random();
+        if (fromBoss) {
+            if (r < 0.1) { type='heal'; emoji='❤️'; }
+            else { type='bad'; emoji=BAD_ITEMS[Math.floor(Math.random()*BAD_ITEMS.length)]; }
+            vx = (Math.random()-0.5)*5; spd = (Math.random()*2+2) + level*0.2;
+        } else {
+            if (r < 0.05) { type='heal'; emoji='❤️'; }
+            else if (r < 0.2) { type='bad'; emoji=BAD_ITEMS[Math.floor(Math.random()*BAD_ITEMS.length)]; }
+            else { type='coin'; emoji='💰'; }
+            vx = 0; spd = (Math.random()*2+3) + level*0.2;
+        }
+        items.push({ x, y: fromBoss?boss.y+60:-50, type, emoji, vx, spd, size: fromBoss?35:40 });
+    }
+
+    function updateItems() {
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        for (let i = items.length - 1; i >= 0; i--) {
+            let o = items[i];
+            o.x += o.vx; o.y += o.spd;
+            ctx.font = o.size + "px Arial"; ctx.fillText(o.emoji, o.x, o.y);
+
+            let dist = Math.hypot(o.x - (player.x+32), o.y - (player.y+30));
+            if (dist < 40) {
+                if (o.type === 'coin') {
+                    score++; Sound.coin(); spawnParticles(o.x, o.y, '#FFD700');
+                } else if (o.type === 'heal') {
+                    if(lives<5) lives++; Sound.heal(); spawnParticles(o.x, o.y, '#FF4081');
+                } else {
+                    lives--; Sound.hit(); spawnParticles(o.x, o.y, '#555');
+                    if(navigator.vibrate) navigator.vibrate(200);
+                }
+                items.splice(i, 1); continue;
+            }
+            if (o.y > h+50) items.splice(i, 1);
+        }
+    }
+
+    function drawCat(x, y, vx) {
+        ctx.save(); ctx.translate(x + 32, y + 32); ctx.rotate(vx * 0.05); 
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(0, 0, 30, 25, 0, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#FFCDD2';
+        ctx.beginPath(); ctx.moveTo(-20,-20); ctx.lineTo(-30,-35); ctx.lineTo(-10,-25); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(20,-20); ctx.lineTo(30,-35); ctx.lineTo(10,-25); ctx.fill();
+        ctx.fillStyle = '#FF5722'; ctx.beginPath(); ctx.arc(0, -30, 20, 0, Math.PI, false); ctx.fill();
+        ctx.fillStyle = '#FFD700'; ctx.fillRect(-10, -35, 20, 10);
+        ctx.fillStyle = '#333';
+        ctx.beginPath(); ctx.arc(-10, -5, 3, 0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(10, -5, 3, 0, Math.PI*2); ctx.fill();
+        ctx.restore();
+    }
+
+    function spawnParticles(x, y, c) {
+        for(let i=0; i<5; i++) particles.push({x, y, vx:(Math.random()-0.5)*8, vy:(Math.random()-0.5)*8, life:1, c});
+    }
+    function updateParticles() {
+        for(let i=particles.length-1; i>=0; i--) {
+            let p = particles[i];
+            p.x+=p.vx; p.y+=p.vy; p.life-=0.1;
+            ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.c;
+            ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI*2); ctx.fill();
+            if(p.life<=0) particles.splice(i,1);
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    // --- 6. 控制 ---
+    function handleBtnClick() {
+        Sound.init(); 
+        const btn = document.getElementById('p-btn');
+        const mode = btn.dataset.mode || 'start';
+        if (mode === 'start' || mode === 'restart') { level = 1; lives = 3; startGame(); }
+        else if (mode === 'next') { level++; startGame(); }
+    }
+
+    function startGame() {
+        gameState = 'PLAYING';
+        document.getElementById('panel').style.display = 'none';
+        target = 12 + (level - 1) * 5; score = 0; items = []; particles = []; boss.active = false;
+        Sound.startBGM(); loop();
+    }
+
+    function showPanel(title, desc, btnText, mode) {
+        const p = document.getElementById('panel');
+        document.getElementById('p-title').innerText = title;
+        document.getElementById('p-desc').innerHTML = desc;
+        const btn = document.getElementById('p-btn');
+        btn.innerText = btnText; btn.dataset.mode = mode;
+        p.style.display = 'block';
+    }
+
+    function levelComplete() {
+        gameState = 'LEVEL_UP'; Sound.stopBGM();
+        showPanel("🎉 过关！", `下一关目标：${12 + level * 5} 金币`, "下一关", "next");
+    }
+
+    function gameOver() {
+        gameState = 'GAME_OVER'; Sound.stopBGM();
+        showPanel("😭 游戏结束", `止步于第 ${level} 关`, "重新开始", "restart");
+    }
+</script>
+</body>
+</html>
